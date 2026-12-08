@@ -67,6 +67,46 @@ function formPublicUrl(liffId: string | null | undefined, formId: string): strin
   return `https://liff.line.me/${liffId}?page=form&id=${formId}`;
 }
 
+/**
+ * フォーム画面の表示設定（forms.ui_options、080）。
+ * 許可するキーだけを残し、色は #RGB / #RRGGBB だけを通す（CSS に入るため）。
+ * 文字列は長さを制限する。描画側（client/form.ts）でも同じ形を前提にエスケープする。
+ */
+const UI_THEME_KEYS = ['primary', 'primarySoft', 'error', 'errorSoft', 'text', 'muted', 'border', 'background'] as const;
+const UI_TEXT_KEYS = ['requiredLabel', 'optionalLabel', 'submitLabel', 'successTitle', 'successMessage'] as const;
+const HEX_COLOR = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
+
+function normalizeUiOptions(input: unknown): string | null {
+  if (input === null || input === undefined) return null;
+  if (typeof input !== 'object' || Array.isArray(input)) return null;
+  const src = input as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  if (src.theme && typeof src.theme === 'object' && !Array.isArray(src.theme)) {
+    const theme: Record<string, string> = {};
+    for (const key of UI_THEME_KEYS) {
+      const v = (src.theme as Record<string, unknown>)[key];
+      if (typeof v === 'string' && HEX_COLOR.test(v)) theme[key] = v;
+    }
+    if (Object.keys(theme).length) out.theme = theme;
+  }
+  for (const key of UI_TEXT_KEYS) {
+    const v = src[key];
+    if (typeof v === 'string' && v.trim()) out[key] = v.slice(0, 500);
+  }
+  if (typeof src.autoClose === 'boolean') out.autoClose = src.autoClose;
+  return Object.keys(out).length ? JSON.stringify(out) : null;
+}
+
+function parseUiOptions(raw: string | null | undefined): Record<string, unknown> | null {
+  if (!raw) return null;
+  try {
+    const v = JSON.parse(raw);
+    return v && typeof v === 'object' && !Array.isArray(v) ? v : null;
+  } catch {
+    return null;
+  }
+}
+
 function serializeForm(
   row: DbForm,
   extra?: { lastSubmittedAt?: string | null; usedByAccounts?: FormUsedByAccount[]; liffId?: string | null },
@@ -92,6 +132,7 @@ function serializeForm(
     ogTitle: row.og_title,
     ogDescription: row.og_description,
     ogImageUrl: row.og_image_url,
+    uiOptions: parseUiOptions(row.ui_options),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     lastSubmittedAt: extra?.lastSubmittedAt ?? null,
@@ -136,6 +177,7 @@ function serializePublicForm(
     isActive: Boolean(row.is_active),
     onSubmitMessageContent: row.on_submit_message_content,
     onSubmitWebhookFailMessage: row.on_submit_webhook_fail_message,
+    uiOptions: parseUiOptions(row.ui_options),
     // When this form belongs to an active webinar consultation funnel, the
     // LIFF form can switch directly to the same slot picker used by the live
     // CTA. The slug is public routing information; menu/staff IDs remain
@@ -240,6 +282,7 @@ forms.post('/api/forms', async (c) => {
       ogTitle?: string | null;
       ogDescription?: string | null;
       ogImageUrl?: string | null;
+      uiOptions?: Record<string, unknown> | null;
     }>();
 
     if (!body.name) {
@@ -261,6 +304,7 @@ forms.post('/api/forms', async (c) => {
       ogTitle: body.ogTitle ?? null,
       ogDescription: body.ogDescription ?? null,
       ogImageUrl: body.ogImageUrl ?? null,
+      uiOptions: normalizeUiOptions(body.uiOptions),
     });
 
     const liffId = (await resolveDefaultLineAccount(c.env.DB))?.liff_id ?? null;
@@ -291,6 +335,7 @@ forms.put('/api/forms/:id', async (c) => {
       ogTitle?: string | null;
       ogDescription?: string | null;
       ogImageUrl?: string | null;
+      uiOptions?: Record<string, unknown> | null;
     }>();
 
     // Only include fields that were explicitly sent (avoid undefined → null conversion)
@@ -310,6 +355,7 @@ forms.put('/api/forms/:id', async (c) => {
     if (body.ogTitle !== undefined) updates.ogTitle = body.ogTitle;
     if (body.ogDescription !== undefined) updates.ogDescription = body.ogDescription;
     if (body.ogImageUrl !== undefined) updates.ogImageUrl = body.ogImageUrl;
+    if (body.uiOptions !== undefined) updates.uiOptions = normalizeUiOptions(body.uiOptions);
 
     const updated = await updateForm(c.env.DB, id, updates as any);
 

@@ -411,10 +411,40 @@ export interface UpdateTrackedLinkInput {
 export interface FormField {
   name: string
   label: string
-  type: 'text' | 'email' | 'tel' | 'number' | 'textarea' | 'select' | 'radio' | 'checkbox' | 'date'
+  /** 'heading' は入力欄ではなく見出し（label）と補足（help）だけを出す。回答には含まれない。 */
+  type: 'text' | 'email' | 'tel' | 'number' | 'textarea' | 'select' | 'radio' | 'checkbox' | 'date' | 'heading'
   required?: boolean
   options?: string[]  // for select, radio, checkbox
   placeholder?: string
+  /** ラベルの下に出す補足。改行と https:// の URL（リンクになる）が使える。 */
+  help?: string
+  /** radio / checkbox を 2 列で並べる */
+  columns?: 1 | 2
+  /** 選択肢を見出し付きのまとまりで並べる（options より優先）。回答の値は選択肢の文字のまま */
+  optionGroups?: Array<{ label: string; options: string[] }>
+}
+
+/** フォーム画面の表示設定（forms.ui_options）。未指定のキーは従来の見た目・文言。 */
+export interface FormUiOptions {
+  theme?: {
+    primary?: string
+    primarySoft?: string
+    error?: string
+    errorSoft?: string
+    text?: string
+    muted?: string
+    border?: string
+    background?: string
+  }
+  /** 必須の印。未指定なら従来の赤い「*」 */
+  requiredLabel?: string
+  /** 任意の印。未指定なら何も出さない */
+  optionalLabel?: string
+  submitLabel?: string
+  successTitle?: string
+  successMessage?: string
+  /** LINE 内で完了画面を 3 秒で閉じるか（既定 true） */
+  autoClose?: boolean
 }
 
 export interface Form {
@@ -432,6 +462,7 @@ export interface Form {
   ogTitle: string | null
   ogDescription: string | null
   ogImageUrl: string | null
+  uiOptions: FormUiOptions | null
   createdAt: string
   updatedAt: string
 }
@@ -448,6 +479,7 @@ export interface CreateFormInput {
   ogTitle?: string | null
   ogDescription?: string | null
   ogImageUrl?: string | null
+  uiOptions?: FormUiOptions | null
 }
 
 export interface UpdateFormInput {
@@ -463,6 +495,7 @@ export interface UpdateFormInput {
   ogTitle?: string | null
   ogDescription?: string | null
   ogImageUrl?: string | null
+  uiOptions?: FormUiOptions | null
 }
 
 export interface FormSubmission {

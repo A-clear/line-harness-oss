@@ -21,6 +21,7 @@ export interface Form {
   og_title: string | null;
   og_description: string | null;
   og_image_url: string | null;
+  ui_options: string | null; // JSON string of FormUiOptions (080)
   created_at: string;
   updated_at: string;
 }
@@ -130,6 +131,7 @@ export interface CreateFormInput {
   ogTitle?: string | null;
   ogDescription?: string | null;
   ogImageUrl?: string | null;
+  uiOptions?: string | null; // JSON string
 }
 
 export async function createForm(db: D1Database, input: CreateFormInput): Promise<Form> {
@@ -143,9 +145,9 @@ export async function createForm(db: D1Database, input: CreateFormInput): Promis
           on_submit_message_type, on_submit_message_content,
           on_submit_webhook_url, on_submit_webhook_headers, on_submit_webhook_fail_message,
           save_to_metadata, is_active, submit_count,
-          og_title, og_description, og_image_url,
+          og_title, og_description, og_image_url, ui_options,
           created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0, ?, ?, ?, ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0, ?, ?, ?, ?, ?, ?)`,
     )
     .bind(
       id,
@@ -163,6 +165,7 @@ export async function createForm(db: D1Database, input: CreateFormInput): Promis
       input.ogTitle ?? null,
       input.ogDescription ?? null,
       input.ogImageUrl ?? null,
+      input.uiOptions ?? null,
       now,
       now,
     )
@@ -187,6 +190,7 @@ export interface UpdateFormInput {
   ogTitle?: string | null;
   ogDescription?: string | null;
   ogImageUrl?: string | null;
+  uiOptions?: string | null; // JSON string
 }
 
 export async function updateForm(
@@ -217,6 +221,7 @@ export async function updateForm(
            og_title = ?,
            og_description = ?,
            og_image_url = ?,
+           ui_options = ?,
            updated_at = ?
        WHERE id = ?`,
     )
@@ -250,6 +255,7 @@ export async function updateForm(
       'ogTitle' in input ? (input.ogTitle ?? null) : existing.og_title,
       'ogDescription' in input ? (input.ogDescription ?? null) : existing.og_description,
       'ogImageUrl' in input ? (input.ogImageUrl ?? null) : existing.og_image_url,
+      'uiOptions' in input ? (input.uiOptions ?? null) : existing.ui_options,
       now,
       id,
     )

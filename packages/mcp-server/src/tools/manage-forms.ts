@@ -21,9 +21,10 @@ export function registerManageForms(server: McpServer): void {
       ogTitle: z.string().nullable().optional().describe("OGP title override for the form's LIFF page preview, or null to clear (for update)"),
       ogDescription: z.string().nullable().optional().describe("OGP description override for the form's LIFF page preview, or null to clear (for update)"),
       ogImageUrl: z.string().nullable().optional().describe("OGP image URL override for the form's LIFF page preview, or null to clear (for update)"),
+      uiOptions: z.string().nullable().optional().describe("JSON string of form screen options (see create_form), or null to clear (for update)"),
     },
     { readOnlyHint: false, destructiveHint: true, openWorldHint: true },
-    async ({ action, formId, name, description, fields, onSubmitTagId, onSubmitScenarioId, onSubmitMessageType, onSubmitMessageContent, saveToMetadata, isActive, ogTitle, ogDescription, ogImageUrl }) => {
+    async ({ action, formId, name, description, fields, onSubmitTagId, onSubmitScenarioId, onSubmitMessageType, onSubmitMessageContent, saveToMetadata, isActive, ogTitle, ogDescription, ogImageUrl, uiOptions }) => {
       try {
         const client = getClient();
         if (action === "list") {
@@ -49,6 +50,7 @@ export function registerManageForms(server: McpServer): void {
           if (ogTitle !== undefined) input.ogTitle = ogTitle;
           if (ogDescription !== undefined) input.ogDescription = ogDescription;
           if (ogImageUrl !== undefined) input.ogImageUrl = ogImageUrl;
+          if (uiOptions !== undefined) input.uiOptions = uiOptions === null ? null : JSON.parse(uiOptions);
           const form = await client.forms.update(formId, input);
           return { content: [{ type: "text" as const, text: JSON.stringify({ success: true, form }, null, 2) }] };
         }

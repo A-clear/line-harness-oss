@@ -15,7 +15,7 @@ export function registerCreateForm(server: McpServer): void {
       fields: z
         .string()
         .describe(
-          "JSON string of form fields. Format: [{ name: string, label: string, type: 'text'|'email'|'tel'|'number'|'textarea'|'select'|'radio'|'checkbox'|'date', required?: boolean, options?: string[], placeholder?: string }]",
+          "JSON string of form fields. Format: [{ name: string, label: string, type: 'text'|'email'|'tel'|'number'|'textarea'|'select'|'radio'|'checkbox'|'date'|'heading', required?: boolean, options?: string[], placeholder?: string, help?: string, columns?: 1|2, optionGroups?: { label: string, options: string[] }[] }]. 'heading' shows label (+help) as a section heading and collects no answer. help is shown under the label; newlines and https:// URLs (rendered as links) are allowed. optionGroups (select/radio/checkbox) shows options under group headings and takes precedence over options.",
         ),
       onSubmitTagId: z
         .string()
@@ -44,6 +44,7 @@ export function registerCreateForm(server: McpServer): void {
       ogTitle: z.string().nullable().optional().describe("OGP title override for the form's LIFF page preview"),
       ogDescription: z.string().nullable().optional().describe("OGP description override for the form's LIFF page preview"),
       ogImageUrl: z.string().nullable().optional().describe("OGP image URL override for the form's LIFF page preview"),
+      uiOptions: z.string().optional().describe("JSON string of form screen options: { theme?: { primary, primarySoft, error, errorSoft, text, muted, border, background } (#RGB/#RRGGBB), requiredLabel?, optionalLabel?, submitLabel?, successTitle?, successMessage?, autoClose? }"),
     },
     { readOnlyHint: false, destructiveHint: true, openWorldHint: true },
     async ({
@@ -58,6 +59,7 @@ export function registerCreateForm(server: McpServer): void {
       ogTitle,
       ogDescription,
       ogImageUrl,
+      uiOptions,
     }) => {
       try {
         const client = getClient();
@@ -73,6 +75,7 @@ export function registerCreateForm(server: McpServer): void {
           ogTitle,
           ogDescription,
           ogImageUrl,
+          uiOptions: uiOptions ? JSON.parse(uiOptions) : undefined,
         });
         return {
           content: [

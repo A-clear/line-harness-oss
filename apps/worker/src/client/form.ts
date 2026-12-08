@@ -27,11 +27,26 @@ const FORM_VERSION = '2.1.0'; // cache buster
 interface FormField {
   name: string;
   label: string;
-  type: 'text' | 'email' | 'tel' | 'number' | 'textarea' | 'select' | 'radio' | 'checkbox' | 'date';
+  type: 'text' | 'email' | 'tel' | 'number' | 'textarea' | 'select' | 'radio' | 'checkbox' | 'date' | 'heading';
   required?: boolean;
   options?: string[];
   placeholder?: string;
   columns?: number;
+  /** ラベルの下に出す補足。改行と https:// の URL（リンクになる）が使える */
+  help?: string;
+  /** 選択肢を見出し付きのまとまりで並べる（options より優先）。回答の値は選択肢の文字のまま */
+  optionGroups?: Array<{ label: string; options: string[] }>;
+}
+
+/** forms.ui_options（080）。未設定なら従来の見た目・文言・エラー表示のまま */
+interface FormUiOptions {
+  theme?: Partial<Record<'primary' | 'primarySoft' | 'error' | 'errorSoft' | 'text' | 'muted' | 'border' | 'background', string>>;
+  requiredLabel?: string;
+  optionalLabel?: string;
+  submitLabel?: string;
+  successTitle?: string;
+  successMessage?: string;
+  autoClose?: boolean;
 }
 
 interface FormDef {
@@ -48,6 +63,7 @@ interface FormDef {
   onSubmitWebhookFailMessage?: string | null;
   consultationWebinarSlug?: string | null;
   xGateMigrationRequired?: boolean;
+  uiOptions?: FormUiOptions | null;
 }
 
 interface ConsultationSlot {
@@ -119,7 +135,43 @@ let _replierPoolReady = false;
 function escapeHtml(str: string): string {
   const div = document.createElement('div');
   div.textContent = str;
-  return div.innerHTML;
+  // 属性値（value="…" / label="…"）にも入るので引用符も変換する
+  return div.innerHTML.replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+
+/** エスケープしたうえで、改行を <br> に、https:// の URL をリンクにする */
+function richText(str: string): string {
+  return escapeHtml(str)
+    .replace(/https:\/\/[^\s<"']+/g, (url) => `<a href="${url}" target="_blank" rel="noopener noreferrer">${url}</a>`)
+    .replace(/\\n|\n/g, '<br>');
+}
+
+function ui(): FormUiOptions | null {
+  return state.formDef?.uiOptions ?? null;
+}
+
+const THEME_VARS: Record<string, string> = {
+  primary: '--fh-primary',
+  primarySoft: '--fh-primary-soft',
+  error: '--fh-error',
+  errorSoft: '--fh-error-soft',
+  text: '--fh-text',
+  muted: '--fh-muted',
+  border: '--fh-border',
+  background: '--fh-bg',
+};
+
+/** ui_options.theme の色を CSS 変数に入れる。#RGB / #RRGGBB 以外は無視する */
+function applyTheme(): void {
+  const theme = ui()?.theme;
+  if (!theme) return;
+  for (const [key, cssVar] of Object.entries(THEME_VARS)) {
+    const v = (theme as Record<string, unknown>)[key];
+    if (typeof v === 'string' && /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(v)) {
+      document.documentElement.style.setProperty(cssVar, v);
+      if (key === 'background') document.body.style.backgroundColor = v;
+    }
+  }
 }
 
 function apiCall(path: string, options?: RequestInit): Promise<Response> {
@@ -145,12 +197,33 @@ function getApp(): HTMLElement {
 
 // ========== Field Rendering ==========
 
+/** optionGroups があればそれを、なければ options を 1 つのまとまりとして返す */
+function groupsOf(field: FormField): Array<{ label: string | null; options: string[] }> {
+  if (field.optionGroups?.length) return field.optionGroups.map((g) => ({ label: g.label, options: g.options ?? [] }));
+  return [{ label: null, options: field.options ?? [] }];
+}
+
 function renderField(field: FormField): string {
   const required = field.required ? ' required' : '';
   const placeholder = field.placeholder ? ` placeholder="${escapeHtml(field.placeholder)}"` : '';
-  const requiredMark = field.required ? '<span class="required-mark">*</span>' : '';
+  const opts = ui();
+  const requiredMark = field.required
+    ? (opts?.requiredLabel
+        ? `<span class="required-badge">${escapeHtml(opts.requiredLabel)}</span>`
+        : '<span class="required-mark">*</span>')
+    : (opts?.optionalLabel ? `<span class="optional-badge">${escapeHtml(opts.optionalLabel)}</span>` : '');
+  const helpHtml = field.help ? `<p class="form-help">${richText(field.help)}</p>` : '';
 
   if (field.name === 'x_username') return '';
+
+  if (field.type === 'heading') {
+    return `
+    <div class="form-heading">
+      <h2>${escapeHtml(field.label)}</h2>
+      ${helpHtml}
+    </div>
+  `;
+  }
 
   let inputHtml = '';
 
@@ -165,8 +238,11 @@ function renderField(field: FormField): string {
       break;
 
     case 'select': {
-      const opts = (field.options ?? [])
-        .map((o) => `<option value="${escapeHtml(o)}">${escapeHtml(o)}</option>`)
+      const opts = groupsOf(field)
+        .map((g) => {
+          const items = g.options.map((o) => `<option value="${escapeHtml(o)}">${escapeHtml(o)}</option>`).join('');
+          return g.label ? `<optgroup label="${escapeHtml(g.label)}">${items}</optgroup>` : items;
+        })
         .join('');
       inputHtml = `<select
         name="${escapeHtml(field.name)}"
@@ -179,30 +255,40 @@ function renderField(field: FormField): string {
     }
 
     case 'radio': {
-      const radios = (field.options ?? [])
-        .map(
-          (o) =>
-            `<label class="radio-label">
+      inputHtml = groupsOf(field)
+        .map((g) => {
+          const radios = g.options
+            .map(
+              (o) =>
+                `<label class="radio-label">
               <input type="radio" name="${escapeHtml(field.name)}" value="${escapeHtml(o)}"${required} />
               ${escapeHtml(o)}
             </label>`,
-        )
+            )
+            .join('');
+          const head = g.label ? `<p class="option-group-label">${escapeHtml(g.label)}</p>` : '';
+          return `${head}<div class="radio-group${field.columns === 2 ? ' two-col' : ''}">${radios}</div>`;
+        })
         .join('');
-      inputHtml = `<div class="radio-group${field.columns === 2 ? ' two-col' : ''}">${radios}</div>`;
       break;
     }
 
     case 'checkbox': {
-      const boxes = (field.options ?? [])
-        .map(
-          (o) =>
-            `<label class="checkbox-label">
+      inputHtml = groupsOf(field)
+        .map((g) => {
+          const boxes = g.options
+            .map(
+              (o) =>
+                `<label class="checkbox-label">
               <input type="checkbox" name="${escapeHtml(field.name)}" value="${escapeHtml(o)}" />
               ${escapeHtml(o)}
             </label>`,
-        )
+            )
+            .join('');
+          const head = g.label ? `<p class="option-group-label">${escapeHtml(g.label)}</p>` : '';
+          return `${head}<div class="checkbox-group${field.columns === 2 ? ' two-col' : ''}">${boxes}</div>`;
+        })
         .join('');
-      inputHtml = `<div class="checkbox-group${field.columns === 2 ? ' two-col' : ''}">${boxes}</div>`;
       break;
     }
 
@@ -217,11 +303,13 @@ function renderField(field: FormField): string {
   }
 
   return `
-    <div class="form-field">
+    <div class="form-field" id="wrap-${escapeHtml(field.name)}">
       <label class="form-label" for="field-${escapeHtml(field.name)}">
         ${escapeHtml(field.label)}${requiredMark}
       </label>
+      ${helpHtml}
       ${inputHtml}
+      <p class="field-error" id="err-${escapeHtml(field.name)}" hidden></p>
     </div>
   `;
 }
@@ -235,47 +323,60 @@ function injectStyles(): void {
   style.textContent = `
     .form-page { max-width: 480px; margin: 0 auto; padding: 16px; }
     .form-header { text-align: center; margin-bottom: 24px; }
-    .form-header h1 { font-size: 20px; color: #333; margin-bottom: 8px; }
-    .form-description { font-size: 14px; color: #999; }
+    .form-header h1 { font-size: 20px; color: var(--fh-text, #333); margin-bottom: 8px; }
+    .form-description { font-size: 14px; color: var(--fh-muted, #999); }
+    .form-description a, .form-help a { color: var(--fh-primary, #06C755); text-decoration: underline; }
     .form-profile { display: flex; align-items: center; justify-content: center; gap: 8px; margin-top: 12px; }
     .form-profile img { width: 36px; height: 36px; border-radius: 50%; }
     .form-profile span { font-size: 14px; font-weight: 600; }
     .form-body { background: #fff; border-radius: 12px; padding: 20px; box-shadow: 0 1px 3px rgba(0,0,0,0.08); }
     .form-field { margin-bottom: 20px; }
-    .form-label { display: block; font-size: 14px; font-weight: 600; color: #333; margin-bottom: 6px; }
-    .required-mark { color: #e53e3e; margin-left: 2px; }
+    .form-label { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; font-size: 14px; font-weight: 600; color: var(--fh-text, #333); margin-bottom: 6px; }
+    .option-group-label { font-size: 13px; font-weight: 700; color: var(--fh-text, #333); margin: 16px 0 8px; }
+    .option-group-label:first-of-type { margin-top: 4px; }
+    .form-help { font-size: 13px; line-height: 1.6; color: var(--fh-muted, #777); margin: -2px 0 8px; }
+    .form-heading { margin: 28px 0 12px; padding-top: 16px; border-top: 1px solid var(--fh-border, #e0e0e0); }
+    .form-heading:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
+    .form-heading h2 { font-size: 16px; font-weight: 700; color: var(--fh-text, #333); margin: 0 0 4px; }
+    .required-badge, .optional-badge { display: inline-block; font-size: 11px; font-weight: 700; line-height: 1; padding: 3px 6px; border-radius: 4px; }
+    .required-badge { color: #fff; background: var(--fh-text, #333); }
+    .optional-badge { color: var(--fh-muted, #777); border: 1px solid var(--fh-border, #e0e0e0); }
+    .field-error { color: var(--fh-error, #e53e3e); font-size: 13px; margin: 6px 0 0; }
+    .form-field.has-error .form-input, .form-field.has-error .form-textarea, .form-field.has-error .form-select,
+    .form-field.has-error .radio-label, .form-field.has-error .checkbox-label { border-color: var(--fh-error, #e53e3e); background: var(--fh-error-soft, #fff5f5); }
+    .required-mark { color: var(--fh-error, #e53e3e); margin-left: 2px; }
     .form-input, .form-textarea, .form-select {
-      width: 100%; padding: 12px; border: 1.5px solid #e0e0e0; border-radius: 8px;
+      width: 100%; padding: 12px; border: 1.5px solid var(--fh-border, #e0e0e0); border-radius: 8px;
       font-size: 16px; font-family: inherit; background: #fafafa;
       transition: border-color 0.15s; box-sizing: border-box;
       -webkit-appearance: none;
     }
     .form-input:focus, .form-textarea:focus, .form-select:focus {
-      outline: none; border-color: #06C755; background: #fff;
+      outline: none; border-color: var(--fh-primary, #06C755); background: #fff;
     }
     .form-textarea { resize: vertical; min-height: 80px; }
     .form-select { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath fill='%23666' d='M6 8L1 3h10z'/%3E%3C/svg%3E"); background-repeat: no-repeat; background-position: right 12px center; }
     .radio-group, .checkbox-group { display: flex; flex-direction: column; gap: 10px; }
     .radio-group.two-col, .checkbox-group.two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
     .radio-label, .checkbox-label {
-      display: flex; align-items: center; gap: 8px; font-size: 15px; color: #333;
+      display: flex; align-items: center; gap: 8px; font-size: 15px; color: var(--fh-text, #333);
       padding: 10px 12px; background: #fafafa; border-radius: 8px; border: 1.5px solid #e0e0e0;
       cursor: pointer; transition: border-color 0.15s;
     }
     .radio-label:has(input:checked), .checkbox-label:has(input:checked) {
-      border-color: #06C755; background: #e8faf0;
+      border-color: var(--fh-primary, #06C755); background: var(--fh-primary-soft, #e8faf0);
     }
-    .radio-label input, .checkbox-label input { accent-color: #06C755; width: 18px; height: 18px; }
+    .radio-label input, .checkbox-label input { accent-color: var(--fh-primary, #06C755); width: 18px; height: 18px; }
     .radio-label input[type="radio"] { appearance: none; -webkit-appearance: none; width: 18px; height: 18px; border: 2px solid #ccc; border-radius: 50%; background: #fff; cursor: pointer; }
-    .radio-label input[type="radio"]:checked { background: #fff; border-color: #06C755; border-width: 5px; }
+    .radio-label input[type="radio"]:checked { background: #fff; border-color: var(--fh-primary, #06C755); border-width: 5px; }
     .submit-btn {
       width: 100%; padding: 14px; border: none; border-radius: 8px;
-      background: #06C755; color: #fff; font-size: 16px; font-weight: 700;
+      background: var(--fh-primary, #06C755); color: #fff; font-size: 16px; font-weight: 700;
       cursor: pointer; font-family: inherit; margin-top: 8px; transition: opacity 0.15s;
     }
     .submit-btn:active { opacity: 0.85; }
     .submit-btn:disabled { background: #bbb; cursor: not-allowed; }
-    .form-error { color: #e53e3e; font-size: 12px; margin-top: 4px; }
+    .form-error { color: var(--fh-error, #e53e3e); font-size: 12px; margin-top: 4px; }
     .x-loading-spinner {
       width: 28px; height: 28px; border: 3px solid #333; border-top-color: #1D9BF0;
       border-radius: 50%; animation: x-spin 0.8s linear infinite;
@@ -379,9 +480,12 @@ function injectStyles(): void {
       border: 1px solid rgba(229, 62, 62, 0.3);
     }
     .form-success { text-align: center; padding: 40px 20px; }
-    .form-success .check { width: 64px; height: 64px; border-radius: 50%; background: #06C755; color: #fff; font-size: 32px; line-height: 64px; margin: 0 auto 16px; }
-    .form-success h2 { font-size: 20px; color: #06C755; margin-bottom: 12px; }
+    .form-success .check { width: 64px; height: 64px; border-radius: 50%; background: var(--fh-primary, #06C755); color: #fff; font-size: 32px; line-height: 64px; margin: 0 auto 16px; }
+    .form-success h2 { font-size: 20px; color: var(--fh-primary, #06C755); margin-bottom: 12px; }
     .form-success p { font-size: 14px; color: #666; line-height: 1.6; }
+    .form-page .success-icon { background: var(--fh-primary, #06C755); }
+    .form-page .success-card h2 { color: var(--fh-primary, #06C755); }
+    .form-page .close-btn { border-color: var(--fh-primary, #06C755); color: var(--fh-primary, #06C755); }
     .consultation-card { background:#fff; border-radius:16px; padding:20px; box-shadow:0 1px 4px rgba(0,0,0,.1); }
     .consultation-head { text-align:center; margin-bottom:20px; }
     .consultation-head .calendar-icon { font-size:32px; line-height:1; }
@@ -417,6 +521,7 @@ function render(): void {
   if (!formDef) return;
 
   injectStyles();
+  applyTheme();
   const app = getApp();
   const profileHtml = (formDef.hideProfile || !profile?.pictureUrl)
     ? ''
@@ -439,7 +544,7 @@ function render(): void {
       <div class="form-page">
         <div class="form-header">
           <h1>${escapeHtml(formDef.name).replace(/\\n|\n/g, '<br>')}</h1>
-          ${formDef.description && !formDef.hasSubmitWebhook ? `<p class="form-description">${escapeHtml(formDef.description).replace(/\\n|\n/g, '<br>')}</p>` : ''}
+          ${formDef.description && !formDef.hasSubmitWebhook ? `<p class="form-description">${richText(formDef.description)}</p>` : ''}
           ${profileHtml}
         </div>
         <!-- Page 1: Survey -->
@@ -541,12 +646,12 @@ function render(): void {
       <div class="form-page">
         <div class="form-header">
           <h1>${escapeHtml(formDef.name).replace(/\\n|\n/g, '<br>')}</h1>
-          ${formDef.description && !formDef.hasSubmitWebhook ? `<p class="form-description">${escapeHtml(formDef.description).replace(/\\n|\n/g, '<br>')}</p>` : ''}
+          ${formDef.description && !formDef.hasSubmitWebhook ? `<p class="form-description">${richText(formDef.description)}</p>` : ''}
           ${profileHtml}
         </div>
         <form id="liff-form" class="form-body" novalidate>
           ${fieldsHtml}
-          <button type="submit" class="submit-btn" id="submitBtn">送信する</button>
+          <button type="submit" class="submit-btn" id="submitBtn">${escapeHtml(ui()?.submitLabel || '送信する')}</button>
         </form>
       </div>
     `;
@@ -635,8 +740,8 @@ function renderSuccess(): void {
     <div class="form-page">
       <div class="success-card">
         <div class="success-icon">✓</div>
-        <h2>送信完了！</h2>
-        <p class="success-message">ご回答ありがとうございました。</p>
+        <h2>${escapeHtml(ui()?.successTitle || '送信完了！')}</h2>
+        <p class="success-message">${richText(ui()?.successMessage || 'ご回答ありがとうございました。')}</p>
         <button class="close-btn" id="closeBtn">閉じる</button>
       </div>
     </div>
@@ -650,8 +755,8 @@ function renderSuccess(): void {
     }
   });
 
-  // Auto-close after 3s inside LINE
-  if (liff.isInClient()) {
+  // Auto-close after 3s inside LINE (ui_options.autoClose=false で止める)
+  if (liff.isInClient() && ui()?.autoClose !== false) {
     setTimeout(() => {
       try { liff.closeWindow(); } catch { /* ignore */ }
     }, 3000);
@@ -917,6 +1022,7 @@ function collectFormData(): Record<string, unknown> {
   const result: Record<string, unknown> = {};
 
   for (const field of formDef.fields) {
+    if (field.type === 'heading') continue;
     if (field.type === 'checkbox') {
       const checked = Array.from(
         document.querySelectorAll<HTMLInputElement>(
@@ -940,32 +1046,52 @@ function collectFormData(): Record<string, unknown> {
   return result;
 }
 
-function validateForm(): string | null {
+interface FieldError { name: string; label: string; message: string }
+
+/** 必須の未入力を全項目分集める。見出しは対象外 */
+function collectFieldErrors(): FieldError[] {
   const { formDef } = state;
-  if (!formDef) return null;
-
+  if (!formDef) return [];
+  const errors: FieldError[] = [];
   for (const field of formDef.fields) {
-    if (!field.required) continue;
-
+    if (!field.required || field.type === 'heading') continue;
+    let empty = false;
     if (field.type === 'checkbox') {
-      const checked = document.querySelectorAll<HTMLInputElement>(
-        `input[name="${field.name}"]:checked`,
-      );
-      if (checked.length === 0) return `${field.label} は必須項目です`;
+      empty = document.querySelectorAll<HTMLInputElement>(`input[name="${field.name}"]:checked`).length === 0;
     } else if (field.type === 'radio') {
-      const checked = document.querySelector<HTMLInputElement>(
-        `input[name="${field.name}"]:checked`,
-      );
-      if (!checked) return `${field.label} は必須項目です`;
+      empty = !document.querySelector<HTMLInputElement>(`input[name="${field.name}"]:checked`);
     } else {
-      const el = document.querySelector<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>(
-        `[name="${field.name}"]`,
-      );
-      if (!el || !el.value.trim()) return `${field.label} は必須項目です`;
+      const el = document.querySelector<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>(`[name="${field.name}"]`);
+      empty = !el || !el.value.trim();
+    }
+    if (empty) {
+      const choose = field.type === 'checkbox' || field.type === 'radio' || field.type === 'select';
+      errors.push({ name: field.name, label: field.label, message: choose ? '選んでください' : '入力してください' });
     }
   }
+  return errors;
+}
 
-  return null;
+/** ui_options があるときは、項目ごとにエラーを出して最初の項目へスクロールする */
+function renderFieldErrors(errors: FieldError[]): void {
+  getApp().querySelectorAll('.form-field.has-error').forEach((el) => el.classList.remove('has-error'));
+  getApp().querySelectorAll<HTMLElement>('.field-error').forEach((el) => { el.hidden = true; el.textContent = ''; });
+  for (const err of errors) {
+    const wrap = document.getElementById(`wrap-${err.name}`);
+    const msg = document.getElementById(`err-${err.name}`);
+    wrap?.classList.add('has-error');
+    if (msg) { msg.textContent = err.message; msg.hidden = false; }
+  }
+  if (errors.length) document.getElementById(`wrap-${errors[0].name}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+}
+
+function validateForm(): string | null {
+  const errors = collectFieldErrors();
+  if (ui()) {
+    renderFieldErrors(errors);
+    return errors.length ? `未入力の項目があります（${errors.length} 件）` : null;
+  }
+  return errors.length ? `${errors[0].label} は必須項目です` : null;
 }
 
 async function submitForm(): Promise<void> {
@@ -1051,7 +1177,7 @@ async function submitForm(): Promise<void> {
     state.submitting = false;
     if (submitBtn) {
       submitBtn.disabled = false;
-      submitBtn.textContent = '送信する';
+      submitBtn.textContent = ui()?.submitLabel || '送信する';
     }
     const existing = getApp().querySelector('.form-error-msg');
     if (existing) existing.remove();
